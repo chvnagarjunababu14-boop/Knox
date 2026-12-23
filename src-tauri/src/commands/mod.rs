@@ -3,12 +3,14 @@
 pub mod config;
 pub mod db_maintenance;
 pub mod dialog;
-pub mod dto;
 pub mod doctor;
+pub mod dto;
 pub mod graph;
 pub mod ingest;
+pub mod ledger;
 pub mod mcp;
 pub mod model;
+pub mod people;
 pub mod query;
 pub mod scan;
 pub mod sessions;

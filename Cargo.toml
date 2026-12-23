@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "src-tauri"]
+members = [".", "src-tauri", "crates/knox-gateway"]
 resolver = "2"
 
 [package]
@@ -10,11 +10,10 @@ authors = ["Diva"]
 description = "Knowledge graph for AI-assisted development"
 license = "MIT"
 repository = "https://github.com/Diva143V/Knox"
-homepage = "https://github.com/Diva143V/Knox"
 readme = "README.md"
 keywords = ["knowledge-graph", "mcp", "ai-agents", "context", "developer-tools"]
 categories = ["command-line-utilities", "development-tools"]
-rust-version = "1.85"
+rust-version = "1.99"
 autobins = false
 
 [lib]
@@ -33,6 +32,7 @@ ureq = { version = "2.10", features = ["json"] }
 
 # Layer 1: Storage
 rusqlite = { version = "0.31", features = ["bundled-full"] }
+relate = "1.7.0"
 
 # Layer 2: Graph
 petgraph = "0.6"
@@ -49,6 +49,12 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"                        # main.rs ONLY — not in library code
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-python = "0.23"
+ignore = "0.4"
 
 [dev-dependencies]
 tempfile = "3"                      # temp dirs for integration tests

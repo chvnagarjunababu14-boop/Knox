@@ -4,14 +4,61 @@
 //! dispatches them to tool handlers, writes responses, and manages background timeouts.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::core::error::{KnoxError, KnoxResult};
+use crate::core::ledger::{InMemoryLedger, JsonlLedgerAdapter, TokenLedger};
+use crate::core::profile::{ProfileId, ProfilePaths};
+use crate::core::telemetry::SpanWriter;
+use crate::kernel::{
+    KnoxKernel, MAX_AVOIDED_TOKENS_PER_CALL, ToolEvent, estimate_avoided_file_tokens,
+    extract_referenced_files,
+};
 use crate::mcp::handlers::dispatch_request;
 use crate::mcp::protocol::{McpError, McpRequest, McpResponse};
 use crate::mcp::session_manager::SessionManager;
+use crate::mcp::tools::all_tools;
 use crate::storage::db::KnoxDb;
+
+fn compute_schema_tax_per_call() -> usize {
+    let serialized = serde_json::to_vec(&all_tools()).unwrap_or_default();
+    serialized.len() / 4
+}
+
+fn extract_session_id(
+    args: Option<&serde_json::Value>,
+    result: Option<&serde_json::Value>,
+) -> Option<String> {
+    let from_args = args
+        .and_then(|v| v.get("session_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    from_args.or_else(|| {
+        result
+            .and_then(|v| v.get("session_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    })
+}
+
+fn is_mutating_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "knox_record" | "knox_handoff" | "knox_update" | "knox_begin"
+    )
+}
+
+fn is_retrieval_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "knox_context" | "knox_trace" | "knox_ask" | "knox_check"
+    )
+}
 
 /// Default background interval for checking stale sessions (60 seconds).
 pub const DEFAULT_TIMEOUT_CHECK_INTERVAL: Duration = Duration::from_secs(60);
@@ -29,21 +76,21 @@ pub async fn run_mcp_server(db: KnoxDb) -> KnoxResult<()> {
     } else {
         config.session_timeout
     };
-    // T1.7: Log resolved DB path and schema version to stderr only to prevent corrupting stdio JSON-RPC
-    let db_path = db.path().map(|p| p.display().to_string()).unwrap_or_else(|| "in-memory".to_string());
-    let schema_v = db.schema_version().unwrap_or(0);
-    eprintln!("[knox-mcp] Connected database: {db_path} (schema v{schema_v})");
-    tracing::info!(db_path = %db_path, schema_version = %schema_v, "Knox MCP server started");
+    if crate::storage::runtime::is_legacy_sqlite_mode() {
+        let db_path = db
+            .path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "in-memory".to_string());
+        let schema_v = db.schema_version().unwrap_or(0);
+        eprintln!("[knox-mcp] Connected database: {db_path} (schema v{schema_v})");
+        tracing::info!(db_path = %db_path, schema_version = %schema_v, "Knox MCP server started");
+    } else {
+        eprintln!("[knox-mcp] Connected store: RelateDB (BrokeredRelateStore)");
+        tracing::info!(store = "relate", "Knox MCP server started");
+    }
     let stdin = tokio::io::BufReader::new(tokio::io::stdin());
     let stdout = tokio::io::stdout();
-    run_mcp_server_loop(
-        db,
-        stdin,
-        stdout,
-        DEFAULT_TIMEOUT_CHECK_INTERVAL,
-        max_idle,
-    )
-    .await
+    run_mcp_server_loop(db, stdin, stdout, DEFAULT_TIMEOUT_CHECK_INTERVAL, max_idle).await
 }
 
 /// Generic MCP server event loop operating over arbitrary asynchronous reader and writer streams.
@@ -60,6 +107,64 @@ where
 {
     let shared_db = Arc::new(Mutex::new(db));
     let session_manager = Arc::new(SessionManager::new());
+
+    let legacy_path = std::env::var("KNOX_DB_PATH")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::core::config::KnoxConfig::from_env().resolve_db_path());
+    let (profile_id, ledger, span_writer): (String, Arc<dyn TokenLedger>, Option<SpanWriter>) = {
+        let db_guard = shared_db.lock().unwrap_or_else(|p| p.into_inner());
+        let resolved_id = db_guard
+            .path()
+            .map(ProfileId::from_db_path)
+            .or_else(|| {
+                (!crate::storage::runtime::is_legacy_sqlite_mode())
+                    .then(|| ProfileId::from_db_path(&legacy_path))
+            });
+        match resolved_id {
+            Some(id) => {
+                let paths = ProfilePaths::resolve(id.clone());
+                if let Err(e) = paths.ensure_dirs() {
+                    tracing::warn!(
+                        profile_id = %id,
+                        path = %paths.root_dir.display(),
+                        error = %e,
+                        "failed to ensure profile directories for MCP telemetry"
+                    );
+                }
+                (
+                    id.0,
+                    Arc::new(JsonlLedgerAdapter::new(paths.ledger_path)),
+                    Some(SpanWriter::new(paths.telemetry_dir.join("spans.jsonl"))),
+                )
+            }
+            None => (
+                "in-memory".to_string(),
+                Arc::new(InMemoryLedger::new()),
+                None,
+            ),
+        }
+    };
+    let egress_enabled = std::env::var("KNOX_ALLOW_CLOUD_EGRESS")
+        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE"))
+        .unwrap_or(false);
+    let schema_tax = compute_schema_tax_per_call();
+    let pid = ProfileId::sanitize(&profile_id);
+    let kernel_store = crate::storage::runtime::open_default_store(&pid, Some(&legacy_path))?;
+    if crate::storage::runtime::is_legacy_sqlite_mode() {
+        eprintln!("[knox-mcp] warning: KNOX_STORE=sqlite active (legacy rollback mode)");
+    } else {
+        eprintln!(
+            "[knox-mcp] RelateDB active (BrokeredRelateStore); set KNOX_STORE=sqlite for legacy rollback"
+        );
+    }
+    let mut kernel = KnoxKernel::new(kernel_store, ledger, profile_id, egress_enabled)
+        .with_schema_tax(schema_tax);
+    if let Some(writer) = span_writer {
+        kernel = kernel.with_span_writer(writer);
+    }
+    debug_assert!(kernel.tool_names().len() <= 8);
+    let shared_kernel = Arc::new(kernel);
 
     let timeout_handle = SessionManager::spawn_timeout_task(
         session_manager.clone(),
@@ -78,12 +183,17 @@ where
                 }
 
                 let shared_db_clone = shared_db.clone();
+                let shared_kernel_clone = shared_kernel.clone();
                 let trimmed_owned = trimmed.to_string();
                 let resp = tokio::task::spawn_blocking(move || {
-                    handle_line(&trimmed_owned, &shared_db_clone)
+                    handle_line(&trimmed_owned, &shared_db_clone, &shared_kernel_clone)
                 })
                 .await
-                .map_err(|e| KnoxError::Io(std::io::Error::other(format!("MCP blocking task failed: {e}"))))?;
+                .map_err(|e| {
+                    KnoxError::Io(std::io::Error::other(format!(
+                        "MCP blocking task failed: {e}"
+                    )))
+                })?;
 
                 if let Some(resp) = resp {
                     send_response(&mut writer, &resp).await?;
@@ -102,24 +212,115 @@ where
     Ok(())
 }
 
-/// Parses a line into an `McpRequest` and produces an `McpResponse` if applicable.
-fn handle_line(line: &str, db: &Arc<Mutex<KnoxDb>>) -> Option<McpResponse> {
+fn handle_line(
+    line: &str,
+    db: &Arc<Mutex<KnoxDb>>,
+    kernel: &Arc<KnoxKernel>,
+) -> Option<McpResponse> {
     let req_result: Result<McpRequest, _> = serde_json::from_str(line);
 
     match req_result {
         Ok(req) => {
-            // Notifications starting with "notifications/" do not return responses
             if req.is_notification() && req.method.starts_with("notifications/") {
                 tracing::debug!(method = %req.method, "Received MCP client notification");
                 return None;
             }
 
             tracing::debug!(method = %req.method, id = ?req.id, "Processing MCP request");
-            let db_guard = match db.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
+            let tool_name = if req.method == "tools/call" {
+                req.params
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            } else if req.method.starts_with("knox_") {
+                Some(req.method.clone())
+            } else {
+                None
             };
-            Some(dispatch_request(&req, &db_guard))
+            let tool_args = req.params.as_ref().map(|p| p.get("arguments").unwrap_or(p));
+            let is_remote_ask = tool_name.as_deref() == Some("knox_ask")
+                && tool_args
+                    .and_then(|v| v.get("require_remote"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            if is_remote_ask && !kernel.egress_enabled() {
+                let msg =
+                    "Egress Gate is disabled (projects.egress = 0); remote model calls are blocked";
+                kernel.record_tool_event(ToolEvent {
+                    tool: "knox_ask".to_string(),
+                    session_id: extract_session_id(tool_args, None),
+                    latency_ms: 0.0,
+                    rows_returned: 0,
+                    write_tokens: 0,
+                    read_tokens: 0,
+                    avoided_file_tokens_est: 0,
+                    error: Some(msg.to_string()),
+                });
+                return Some(McpResponse::error(
+                    req.id.clone(),
+                    McpError::invalid_params(msg.to_string()),
+                ));
+            }
+            let start = Instant::now();
+            let use_kernel_dispatch = !crate::storage::runtime::is_legacy_sqlite_mode();
+            let resp = if use_kernel_dispatch && let Some(ref tool) = tool_name {
+                let args_val = tool_args.cloned().unwrap_or(serde_json::Value::Null);
+                let actor = crate::core::profile::AuthorIdentity::from_active_or_env().principal;
+                match kernel.dispatch_tool(tool, &args_val, &actor) {
+                    Ok(val) => McpResponse::success(req.id.clone(), val),
+                    Err(e) => {
+                        McpResponse::error(req.id.clone(), McpError::invalid_params(e.to_string()))
+                    }
+                }
+            } else {
+                let db_guard = match db.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                dispatch_request(&req, &db_guard)
+            };
+            if let Some(ref tool) = tool_name {
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                let err_msg = resp.error.as_ref().map(|e| e.message.clone());
+                let read_tokens = resp
+                    .result
+                    .as_ref()
+                    .map(|v| (v.to_string().len() / 4).max(1))
+                    .unwrap_or(0);
+                let write_tokens = if is_mutating_tool(tool) {
+                    tool_args
+                        .map(|a| (a.to_string().len() / 4).max(1))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let avoided_file_tokens_est = if resp.error.is_none() && is_retrieval_tool(tool) {
+                    let mut refs = resp
+                        .result
+                        .as_ref()
+                        .map(extract_referenced_files)
+                        .unwrap_or_default();
+                    if let Some(args) = tool_args {
+                        refs.extend(extract_referenced_files(args));
+                    }
+                    estimate_avoided_file_tokens(&refs).min(MAX_AVOIDED_TOKENS_PER_CALL)
+                } else {
+                    0
+                };
+                let session_id = extract_session_id(tool_args, resp.result.as_ref());
+                kernel.record_tool_event(ToolEvent {
+                    tool: tool.clone(),
+                    session_id,
+                    latency_ms: elapsed_ms,
+                    rows_returned: usize::from(resp.result.is_some()),
+                    write_tokens,
+                    read_tokens,
+                    avoided_file_tokens_est,
+                    error: err_msg,
+                });
+            }
+            Some(resp)
         }
         Err(err) => Some(McpResponse::error(
             None,
@@ -226,5 +427,24 @@ mod tests {
 
         drop(client_write);
         assert!(server_task.await.unwrap().is_ok());
+    }
+
+    #[test]
+    fn test_schema_tax_and_tool_event_estimation() {
+        assert!(compute_schema_tax_per_call() > 0);
+        let args = json!({"session_id": "sess-123", "project": "demo"});
+        assert_eq!(
+            extract_session_id(Some(&args), None).as_deref(),
+            Some("sess-123")
+        );
+        let res = json!({"session_id": "sess-from-res"});
+        assert_eq!(
+            extract_session_id(None, Some(&res)).as_deref(),
+            Some("sess-from-res")
+        );
+        assert!(is_mutating_tool("knox_record"));
+        assert!(!is_mutating_tool("knox_context"));
+        assert!(is_retrieval_tool("knox_context"));
+        assert!(!is_retrieval_tool("knox_record"));
     }
 }
