@@ -49,10 +49,10 @@ impl KnoxDb {
     /// Opens or creates the SQLite database at the given filesystem path.
     /// Ensures parent directories exist, sets WAL mode and foreign keys, and applies migrations.
     pub fn open(path: &Path) -> KnoxResult<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
         }
 
         let conn = Connection::open(path)?;
@@ -166,7 +166,8 @@ impl KnoxDb {
         self.conn.execute("VACUUM", [])?;
         // VACUUM can renumber implicit rowids, which invalidates the external-content
         // FTS5 index keyed on content_rowid='rowid'. Rebuild it to keep search correct.
-        self.conn.execute("INSERT INTO actions_fts(actions_fts) VALUES('rebuild')", [])?;
+        self.conn
+            .execute("INSERT INTO actions_fts(actions_fts) VALUES('rebuild')", [])?;
         if let Err(e) = self.checkpoint_truncate() {
             tracing::warn!(error = %e, "WAL checkpoint after VACUUM failed");
         }
@@ -179,8 +180,8 @@ impl KnoxDb {
         Ok(())
     }
 
-    /// Executes a read closure against the raw connection reference.
-    pub fn with_conn<T, F>(&self, f: F) -> KnoxResult<T>
+    /// Executes a read closure against the raw connection reference within `src/storage/`.
+    pub(super) fn with_conn<T, F>(&self, f: F) -> KnoxResult<T>
     where
         F: FnOnce(&Connection) -> KnoxResult<T>,
     {
@@ -188,7 +189,7 @@ impl KnoxDb {
     }
 
     /// Reference to the underlying connection.
-    pub fn conn(&self) -> &Connection {
+    pub(super) fn conn(&self) -> &Connection {
         &self.conn
     }
 
@@ -259,9 +260,7 @@ impl KnoxDb {
             .unwrap_or(0);
         let total_edges: usize = self
             .conn
-            .query_row("SELECT COUNT(*) FROM edges", [], |r| {
-                r.get::<_, i64>(0)
-            })
+            .query_row("SELECT COUNT(*) FROM edges", [], |r| r.get::<_, i64>(0))
             .map(|c| c as usize)
             .unwrap_or(0);
 

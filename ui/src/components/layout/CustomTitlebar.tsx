@@ -19,6 +19,8 @@ import { APP_VERSION } from "@/lib/navigation";
 import { cn } from "@/lib/cn";
 import { folderNameFromPath, pathsEqual } from "@/lib/projectScope";
 import { ThemeSwitcher } from "@/components/ui/ThemeSwitcher";
+import { ActivityMeter } from "@/components/layout/ActivityMeter";
+import { useTokenLedgerSummary } from "@/hooks/useTokenLedgerSummary";
 
 const isTauri =
   typeof window !== "undefined" &&
@@ -37,7 +39,17 @@ export const CustomTitlebar: React.FC = () => {
   } = useKnoxStore();
   const [isMaximized, setIsMaximized] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const ledger = useTokenLedgerSummary({
+    repoPath: activeProjectScope,
+    refreshKey: status?.total_actions,
+  });
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (ledger.error) {
+      console.warn("Could not load token ledger summary:", ledger.error);
+    }
+  }, [ledger.error]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -283,6 +295,14 @@ export const CustomTitlebar: React.FC = () => {
             {status.total_actions} actions
           </span>
         )}
+        <div className="hidden xl:flex shrink-0">
+          <ActivityMeter
+            mcpActive={ledger.mcpActive}
+            measuredOverheadTokens={ledger.measuredOverheadTokens}
+            avoidedFileTokensEst={ledger.avoidedFileTokensEst}
+            error={ledger.error}
+          />
+        </div>
       </div>
 
       {/* Center: Command palette trigger */}

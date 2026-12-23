@@ -33,6 +33,23 @@ impl ModelRouter {
         Self::for_project(config, None, None)
     }
 
+    /// Creates a router from KnoxConfig, resolving project-level cloud egress via [`crate::storage::store::KnoxStore`].
+    pub fn for_project_store(
+        config: &KnoxConfig,
+        store: &dyn crate::storage::store::KnoxStore,
+        project_id: Option<&str>,
+    ) -> Self {
+        let mut resolved_config = config.clone();
+        if !resolved_config.allow_cloud_egress
+            && let Some(pid) = project_id
+            && let Ok(true) = store.get_project_egress(pid)
+        {
+            resolved_config.allow_cloud_egress = true;
+        }
+        let profile = ModelProfile::from_config(&resolved_config);
+        Self::from_profile(profile)
+    }
+
     /// Creates a router from KnoxConfig, resolving project-level cloud egress in SQLite if needed.
     pub fn for_project(
         config: &KnoxConfig,
@@ -40,14 +57,12 @@ impl ModelRouter {
         project_id: Option<&str>,
     ) -> Self {
         let mut resolved_config = config.clone();
-        if !resolved_config.allow_cloud_egress {
-            if let (Some(db), Some(pid)) = (db, project_id) {
-                if let Ok(allowed) = crate::storage::is_project_egress_allowed(db, pid) {
-                    if allowed {
-                        resolved_config.allow_cloud_egress = true;
-                    }
-                }
-            }
+        if !resolved_config.allow_cloud_egress
+            && let (Some(db), Some(pid)) = (db, project_id)
+            && let Ok(allowed) = crate::storage::is_project_egress_allowed(db, pid)
+            && allowed
+        {
+            resolved_config.allow_cloud_egress = true;
         }
         let profile = ModelProfile::from_config(&resolved_config);
         Self::from_profile(profile)
@@ -170,7 +185,8 @@ impl ModelRouter {
         match &self.embedding {
             Some(m) => m.embed(text),
             None => {
-                if self.profile.kind == ModelProfileKind::Cloud && !self.profile.allow_cloud_egress {
+                if self.profile.kind == ModelProfileKind::Cloud && !self.profile.allow_cloud_egress
+                {
                     Err(KnoxError::Model(
                         "Cloud model requests blocked: project has not enabled egress and KNOX_ALLOW_CLOUD_EGRESS is not set".to_string(),
                     ))
@@ -188,7 +204,8 @@ impl ModelRouter {
         match &self.embedding {
             Some(m) => m.embed_batch(texts),
             None => {
-                if self.profile.kind == ModelProfileKind::Cloud && !self.profile.allow_cloud_egress {
+                if self.profile.kind == ModelProfileKind::Cloud && !self.profile.allow_cloud_egress
+                {
                     Err(KnoxError::Model(
                         "Cloud model requests blocked: project has not enabled egress and KNOX_ALLOW_CLOUD_EGRESS is not set".to_string(),
                     ))
@@ -264,7 +281,10 @@ impl ModelRouter {
     }
 
     /// Extracts action proposals from transcript; returns empty vec if models are disabled.
-    pub fn extract_proposals(&self, raw_transcript: &str) -> KnoxResult<Vec<ExtractedActionProposal>> {
+    pub fn extract_proposals(
+        &self,
+        raw_transcript: &str,
+    ) -> KnoxResult<Vec<ExtractedActionProposal>> {
         match &self.extraction {
             Some(m) => m.extract_proposals(raw_transcript),
             None => Ok(Vec::new()),
