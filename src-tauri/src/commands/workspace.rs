@@ -2,10 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use knox::commands::{
-    cmd_hook_install, cmd_hook_status, cmd_hook_uninstall, cmd_init,
-    list_projects_with_egress, set_project_egress_flag,
-};
+use knox::commands::{cmd_hook_install, cmd_hook_status, cmd_hook_uninstall, cmd_init};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -81,31 +78,39 @@ pub async fn get_knox_md(path: String) -> Result<Option<String>, String> {
 #[tauri::command]
 pub async fn get_hook_status(path: String) -> Result<bool, String> {
     let path_buf = PathBuf::from(path);
-    tokio::task::spawn_blocking(move || {
-        cmd_hook_status(&path_buf).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || cmd_hook_status(&path_buf).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Fetches all tracked projects from the database with egress permission state.
 #[tauri::command]
-pub async fn get_projects(
-    state: State<'_, AppState>,
-) -> Result<Vec<ProjectDto>, String> {
-    let db = state.db.clone();
+pub async fn get_projects(state: State<'_, AppState>) -> Result<Vec<ProjectDto>, String> {
+    let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let db = db.blocking_lock();
-        list_projects_with_egress(&db)
+        store
+            .list_projects()
             .map(|rows| {
                 rows.into_iter()
-                    .map(|row| ProjectDto {
-                        id: row.project.id.to_string(),
-                        name: row.project.name,
-                        path: row.project.path,
-                        remote: row.project.remote,
-                        created_at: row.project.created_at.to_rfc3339(),
-                        egress: row.egress,
+                    .map(|project| {
+                        let egress = match store.get_project_egress(project.id.as_str()) {
+                            Ok(val) => val,
+                            Err(e) => {
+                                eprintln!(
+                                    "knox-desktop warning: failed to read egress flag for project '{}': {e}",
+                                    project.id.as_str()
+                                );
+                                false
+                            }
+                        };
+                        ProjectDto {
+                            id: project.id.to_string(),
+                            name: project.name,
+                            path: project.path,
+                            remote: project.remote,
+                            created_at: project.created_at.to_rfc3339(),
+                            egress,
+                        }
                     })
                     .collect()
             })
@@ -122,10 +127,10 @@ pub async fn set_project_egress(
     project_id: String,
     allowed: bool,
 ) -> Result<(), String> {
-    let db = state.db.clone();
+    let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let db = db.blocking_lock();
-        set_project_egress_flag(&db, &project_id, allowed)
+        store
+            .set_project_egress(&project_id, allowed)
             .map_err(|e| e.to_string())
     })
     .await
@@ -135,6 +140,7 @@ pub async fn set_project_egress(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use knox::commands::{list_projects_with_egress, set_project_egress_flag};
 
     #[tokio::test]
     async fn test_project_egress_toggle() {

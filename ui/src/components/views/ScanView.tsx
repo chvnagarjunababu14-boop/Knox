@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { KnoxAPI } from "@/services/api";
 import { useKnoxStore } from "@/store/useKnoxStore";
-import type { ScanReport } from "@/types/knox";
+import type { ImportReceipt, ScanReport } from "@/types/knox";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton, SkeletonRow } from "@/components/ui/Skeleton";
@@ -30,6 +30,8 @@ export const ScanView: React.FC = () => {
   const [scanError, setScanError] = useState<string | null>(null);
   const [hookInstalled, setHookInstalled] = useState<boolean | null>(null);
   const [isCheckingHook, setIsCheckingHook] = useState(false);
+  const [isScanningCode, setIsScanningCode] = useState(false);
+  const [codeReceipt, setCodeReceipt] = useState<ImportReceipt | null>(null);
 
   const checkHook = useCallback(async (path: string) => {
     setIsCheckingHook(true);
@@ -97,6 +99,25 @@ export const ScanView: React.FC = () => {
     }
   };
 
+  const handleScanCodeLayer = async () => {
+    try {
+      setIsScanningCode(true);
+      setScanError(null);
+      const res = await KnoxAPI.scanCodeLayer(projectPath, null, true);
+      setCodeReceipt(res);
+      showToast(
+        `Code layer indexed: ${res.nodes_upserted} nodes, ${res.edges_upserted} edges.`
+      );
+      await refreshData();
+    } catch (err) {
+      const msg = String(err);
+      setScanError(msg);
+      showToast(msg, true);
+    } finally {
+      setIsScanningCode(false);
+    }
+  };
+
   const handleInstallHook = async () => {
     try {
       const res = await KnoxAPI.installHook(projectPath);
@@ -122,7 +143,7 @@ export const ScanView: React.FC = () => {
   };
 
   return (
-    <div className="p-5 sm:p-6 space-y-5 max-w-4xl mx-auto overflow-y-auto h-full">
+    <div className="p-5 sm:p-6 space-y-5 w-full overflow-y-auto h-full">
       <PageHeader
         title="Human Edit Scan"
         description="Compare staged git changes against recent agent actions and record untracked manual edits as human actions."
@@ -168,8 +189,23 @@ export const ScanView: React.FC = () => {
                   {!isScanning && <GitPullRequest className="size-3.5" />}
                   {isScanning ? "Scanning…" : "Scan staged"}
                 </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleScanCodeLayer}
+                  disabled={isScanningCode}
+                  loading={isScanningCode}
+                >
+                  {!isScanningCode && <FileCode className="size-3.5" />}
+                  {isScanningCode ? "Indexing…" : "Scan Code Layer"}
+                </Button>
               </div>
             </div>
+            {codeReceipt && (
+              <div className="mt-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-mono text-muted-foreground">
+                nodes={codeReceipt.nodes_upserted} edges={codeReceipt.edges_upserted} extracted_bridge={codeReceipt.bridge_edges_extracted} inferred_bridge={codeReceipt.bridge_edges_inferred} soft_invalidated={codeReceipt.soft_invalidated}
+              </div>
+            )}
             <p id="scan-path-hint" className="text-sm text-muted-foreground">
               Requires a valid git repository. Failures often mean path is not a repo
               or git is unavailable.

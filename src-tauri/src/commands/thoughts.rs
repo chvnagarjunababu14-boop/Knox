@@ -1,8 +1,9 @@
 //! IPC adapters for recording quick thoughts and resolving doubts.
 
 use knox::commands::{
-    cmd_record_quick_thought, cmd_resolve_doubt, RecordQuickThoughtParams,
+    RecordQuickThoughtParams, cmd_record_quick_thought_store, cmd_resolve_doubt_store,
 };
+use knox::core::profile::AuthorIdentity;
 use tauri::State;
 
 use crate::AppState;
@@ -18,15 +19,17 @@ pub async fn record_quick_thought(
     files: Option<Vec<String>>,
     project: Option<String>,
 ) -> Result<String, String> {
-    let db = state.db.clone();
+    let resolved_actor = actor
+        .filter(|a| !a.trim().is_empty())
+        .unwrap_or_else(|| AuthorIdentity::from_active_or_env().principal);
+    let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let db = db.blocking_lock();
-        cmd_record_quick_thought(
-            &db,
+        cmd_record_quick_thought_store(
+            store.as_ref(),
             &RecordQuickThoughtParams {
                 summary,
                 category,
-                actor,
+                actor: Some(resolved_actor),
                 context_summary,
                 files,
                 project,
@@ -46,11 +49,10 @@ pub async fn resolve_doubt(
     resolution_note: String,
     resolver_action_id: Option<String>,
 ) -> Result<bool, String> {
-    let db = state.db.clone();
+    let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let db = db.blocking_lock();
-        cmd_resolve_doubt(
-            &db,
+        cmd_resolve_doubt_store(
+            store.as_ref(),
             &doubt_id,
             &resolution_note,
             resolver_action_id.as_deref(),

@@ -58,6 +58,117 @@ pub struct AskResultDto {
     pub confidence: f64,
 }
 
+/// Executes grounded ask against the backend-agnostic [`crate::storage::store::KnoxStore`] seam.
+pub fn execute_ask_store(
+    store: &dyn crate::storage::store::KnoxStore,
+    config: &KnoxConfig,
+    question: &str,
+    project_input: Option<&str>,
+    file_path: Option<&str>,
+    strict_citations: bool,
+) -> KnoxResult<AskResultDto> {
+    let start_time = std::time::Instant::now();
+    let trimmed_question = question.trim();
+    if trimmed_question.is_empty() {
+        return Err(KnoxError::InvalidInput(
+            "'question' parameter cannot be empty".to_string(),
+        ));
+    }
+
+    let project_id = project_input
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            store
+                .list_projects()
+                .ok()
+                .and_then(|list| list.into_iter().next().map(|p| p.id.as_str().to_string()))
+        });
+
+    let filter = crate::core::types::QueryFilter {
+        project: project_id.clone(),
+        file_path: file_path.map(str::to_string),
+        limit: 30,
+        ..Default::default()
+    };
+
+    let mut candidates = store.query_actions(&filter)?;
+    let sanitized_question = sanitize_prompt(trimmed_question);
+
+    let ask_req = AskRequest {
+        question: sanitized_question.clone(),
+        file_path: file_path.map(str::to_string),
+        project: project_id.clone(),
+        strict_citations,
+    };
+
+    let router = ModelRouter::for_project_store(config, store, project_id.as_deref());
+    router.check_egress()?;
+
+    if router.is_enabled()
+        && let Ok(q_vec) = router.embed(&sanitized_question)
+        && let Ok(similar) = store.vector_search(&q_vec, 10)
+    {
+        for (act_id, score) in similar {
+            if score < 0.4 || candidates.iter().any(|c| c.id == act_id) {
+                continue;
+            }
+            if let Ok(Some(act)) = store.get_action(&act_id)
+                && (project_id.is_none()
+                    || act.project_id.as_ref().map(|p| p.as_str()) == project_id.as_deref())
+            {
+                candidates.push(act);
+            }
+        }
+    }
+
+    let candidates_count = candidates.len();
+    let ranked = rank_actions_hybrid(
+        candidates,
+        file_path,
+        &[],
+        Some(&sanitized_question),
+        Some(&router),
+        None,
+    );
+
+    let mut resp = router.answer(&ask_req, &ranked)?;
+    let valid_ids: std::collections::HashSet<ActionId> =
+        ranked.iter().map(|a| a.id.clone()).collect();
+
+    if strict_citations {
+        resp.citations.retain(|c| valid_ids.contains(&c.action_id));
+        resp.answer = filter_hallucinated_citations(&resp.answer, &valid_ids);
+    }
+
+    let latency_ms = start_time.elapsed().as_millis() as u64;
+    let citations_dto: Vec<AskCitationDto> = resp
+        .citations
+        .into_iter()
+        .map(|c| AskCitationDto {
+            action_id: c.action_id.as_str().to_string(),
+            summary: c.summary,
+            file: c.file,
+        })
+        .collect();
+
+    let citations_count = citations_dto.len();
+    let grounded = resp.grounded && citations_count > 0;
+
+    Ok(AskResultDto {
+        question: trimmed_question.to_string(),
+        answer: resp.answer,
+        citations: citations_dto,
+        citations_count,
+        model: resp.model,
+        latency_ms,
+        candidates_evaluated: candidates_count,
+        grounded,
+        confidence: resp.confidence,
+    })
+}
+
 /// Executes grounded ask using explicit configuration (CLI / Tauri).
 pub fn execute_ask(
     db: &KnoxDb,
@@ -102,26 +213,24 @@ pub fn execute_ask(
     let router = ModelRouter::for_project(config, Some(db), project_id.as_deref());
     router.check_egress()?;
 
-    if router.is_enabled() {
-        if let Ok(q_vec) = router.embed(&sanitized_question) {
-            if let Ok(similar) = crate::storage::embeddings::find_similar_actions(
-                db,
-                project_id.as_deref(),
-                &q_vec,
-                10,
-                0.4,
-            ) {
-                let sim_ids: Vec<ActionId> = similar.into_iter().map(|(id, _)| id).collect();
-                if let Ok(extra_actions) = crate::storage::queries::get_actions_by_ids(db, &sim_ids)
+    if router.is_enabled()
+        && let Ok(q_vec) = router.embed(&sanitized_question)
+        && let Ok(similar) = crate::storage::embeddings::find_similar_actions(
+            db,
+            project_id.as_deref(),
+            &q_vec,
+            10,
+            0.4,
+        )
+    {
+        let sim_ids: Vec<ActionId> = similar.into_iter().map(|(id, _)| id).collect();
+        if let Ok(extra_actions) = crate::storage::queries::get_actions_by_ids(db, &sim_ids) {
+            for act in extra_actions {
+                if (project_id.is_none()
+                    || act.project_id.as_ref().map(|p| p.as_str()) == project_id.as_deref())
+                    && !candidates.iter().any(|c| c.id == act.id)
                 {
-                    for act in extra_actions {
-                        if (project_id.is_none()
-                            || act.project_id.as_ref().map(|p| p.as_str()) == project_id.as_deref())
-                            && !candidates.iter().any(|c| c.id == act.id)
-                        {
-                            candidates.push(act);
-                        }
-                    }
+                    candidates.push(act);
                 }
             }
         }
@@ -215,14 +324,14 @@ pub fn format_ask_response(val: &AskResultDto) -> String {
     if !val.citations.is_empty() {
         out.push_str("\nCitations:\n");
         for cit in &val.citations {
-            if let Some(ref file) = cit.file {
-                if !file.is_empty() {
-                    out.push_str(&format!(
-                        "  * [{}] {} ({})\n",
-                        cit.action_id, cit.summary, file
-                    ));
-                    continue;
-                }
+            if let Some(ref file) = cit.file
+                && !file.is_empty()
+            {
+                out.push_str(&format!(
+                    "  * [{}] {} ({})\n",
+                    cit.action_id, cit.summary, file
+                ));
+                continue;
             }
             out.push_str(&format!("  * [{}] {}\n", cit.action_id, cit.summary));
         }
@@ -235,8 +344,9 @@ pub fn format_ask_response(val: &AskResultDto) -> String {
 
 /// JSON-shaped CLI helper: deserializes params then runs [`cmd_ask`].
 pub fn cmd_ask_from_value(db: &KnoxDb, params: Value) -> KnoxResult<AskResultDto> {
-    let input: AskParams = serde_json::from_value(params)
-        .map_err(|e| KnoxError::InvalidInput(format!("Failed to parse knox_ask parameters: {e}")))?;
+    let input: AskParams = serde_json::from_value(params).map_err(|e| {
+        KnoxError::InvalidInput(format!("Failed to parse knox_ask parameters: {e}"))
+    })?;
     cmd_ask(db, input)
 }
 
@@ -256,9 +366,19 @@ pub fn sanitize_prompt(text: &str) -> String {
     for _ in 0..10 {
         let mut changed = false;
         for (pattern, replacement) in escape_patterns {
-            while let Some(pos) = sanitized.to_ascii_lowercase().find(pattern) {
-                sanitized.replace_range(pos..pos + pattern.len(), replacement);
-                changed = true;
+            loop {
+                // `to_ascii_lowercase` preserves exact UTF-8 byte length for every character.
+                let lower = sanitized.to_ascii_lowercase();
+                let Some(pos) = lower.find(pattern) else {
+                    break;
+                };
+                let end = pos + pattern.len();
+                if sanitized.is_char_boundary(pos) && sanitized.is_char_boundary(end) {
+                    sanitized.replace_range(pos..end, replacement);
+                    changed = true;
+                } else {
+                    break;
+                }
             }
         }
         if !changed {
