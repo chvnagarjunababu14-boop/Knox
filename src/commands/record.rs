@@ -88,6 +88,12 @@ pub struct RecordResult {
     pub count: usize,
     pub recorded_count: usize,
     pub ids: Vec<String>,
+    /// Newly committed action IDs (excluding deduplicated entries).
+    #[serde(default)]
+    pub committed_ids: Vec<String>,
+    /// Number of entries skipped as noise by batch filtering.
+    #[serde(default)]
+    pub skipped_noise: usize,
     pub refs: HashMap<String, String>,
     pub deduped: Vec<String>,
     pub warnings: Vec<Value>,
@@ -272,15 +278,15 @@ fn would_cycle(
 
 /// Rewrites parent, supersession and relation targets through a dedupe map.
 fn remap_action_refs(action: &mut KnoxAction, remap: &HashMap<ActionId, ActionId>) {
-    if let Some(parent) = action.parent_action_id.as_ref() {
-        if let Some(replacement) = remap.get(parent) {
-            action.parent_action_id = Some(replacement.clone());
-        }
+    if let Some(parent) = action.parent_action_id.as_ref()
+        && let Some(replacement) = remap.get(parent)
+    {
+        action.parent_action_id = Some(replacement.clone());
     }
-    if let Some(supersedes) = action.supersedes.as_ref() {
-        if let Some(replacement) = remap.get(supersedes) {
-            action.supersedes = Some(replacement.clone());
-        }
+    if let Some(supersedes) = action.supersedes.as_ref()
+        && let Some(replacement) = remap.get(supersedes)
+    {
+        action.supersedes = Some(replacement.clone());
     }
     for relation in &mut action.relations {
         if let Some(replacement) = remap.get(&relation.target_id) {
@@ -341,15 +347,14 @@ pub fn validate_record_input(
         ));
     }
 
-    if let Some(key) = input.idem.as_deref() {
-        if let Some((stored_hash, response)) =
+    if let Some(key) = input.idem.as_deref()
+        && let Some((stored_hash, response)) =
             crate::storage::record::load_idempotent_response(db, key)?
-        {
-            if stored_hash == payload_hash {
-                return Ok((input, payload_hash, Some(response)));
-            }
-            return Err(KnoxError::IdemConflict(key.to_string()));
+    {
+        if stored_hash == payload_hash {
+            return Ok((input, payload_hash, Some(response)));
         }
+        return Err(KnoxError::IdemConflict(key.to_string()));
     }
 
     Ok((input, payload_hash, None))
@@ -361,12 +366,8 @@ pub fn prepare_record_entries(
     input: &RecordParams,
 ) -> KnoxResult<PreparedRecordBatch> {
     let project = input.project.as_deref();
-    let (session_id, is_implicit) = resolve_session(
-        db,
-        input.actor.trim(),
-        project,
-        input.session_id.as_deref(),
-    )?;
+    let (session_id, is_implicit) =
+        resolve_session(db, input.actor.trim(), project, input.session_id.as_deref())?;
     let session = crate::storage::sessions::get_session(db, &session_id)?
         .ok_or_else(|| KnoxError::SessionNotFound(session_id.to_string()))?;
     let project_id = session.project_id.clone();
@@ -399,12 +400,12 @@ pub fn prepare_record_entries(
             )));
         }
         let why = entry.why.clone().or_else(|| entry.rationale.clone());
-        if let Some(ref why) = why {
-            if why.chars().count() > MAX_WHY_CHARS {
-                return Err(KnoxError::OversizeInput(format!(
-                    "why exceeds {MAX_WHY_CHARS} characters"
-                )));
-            }
+        if let Some(ref why) = why
+            && why.chars().count() > MAX_WHY_CHARS
+        {
+            return Err(KnoxError::OversizeInput(format!(
+                "why exceeds {MAX_WHY_CHARS} characters"
+            )));
         }
 
         let local_ref = entry
@@ -413,12 +414,12 @@ pub fn prepare_record_entries(
             .map(record_ref_key)
             .filter(|r| !r.is_empty())
             .map(str::to_string);
-        if let Some(ref local_ref) = local_ref {
-            if local_ids.contains_key(local_ref) {
-                return Err(KnoxError::InvalidRef(format!(
-                    "duplicate local ref '{local_ref}'"
-                )));
-            }
+        if let Some(ref local_ref) = local_ref
+            && local_ids.contains_key(local_ref)
+        {
+            return Err(KnoxError::InvalidRef(format!(
+                "duplicate local ref '{local_ref}'"
+            )));
         }
 
         let action_type = entry
@@ -432,9 +433,10 @@ pub fn prepare_record_entries(
 
         let is_doubt = action_type == "doubt";
         let is_resolved = entry.is_resolved.or(Some(!is_doubt));
-        let significance = entry.significance.clone().unwrap_or_else(|| {
-            default_significance(&action_type).to_string()
-        });
+        let significance = entry
+            .significance
+            .clone()
+            .unwrap_or_else(|| default_significance(&action_type).to_string());
 
         let norm_files: Vec<String> = entry
             .files
@@ -472,12 +474,11 @@ pub fn prepare_record_entries(
                     Some(existing) => {
                         if let (Some(current), Some(existing_project)) =
                             (project_id.as_ref(), existing.project_id.as_ref())
+                            && current.as_str() != existing_project.as_str()
                         {
-                            if current.as_str() != existing_project.as_str() {
-                                return Err(KnoxError::CrossProject(format!(
-                                    "parent action {parent} belongs to another project"
-                                )));
-                            }
+                            return Err(KnoxError::CrossProject(format!(
+                                "parent action {parent} belongs to another project"
+                            )));
                         }
                     }
                     None => {
@@ -590,20 +591,19 @@ pub fn prepare_record_entries(
                 .unwrap_or_else(|| ActionId::from(record_ref_key(raw_target)));
             let is_local = local_ids.values().any(|candidate| candidate == &target);
             if !is_local {
-                match crate::storage::record::resolve_target_project_conn(
-                    db.conn(),
+                match crate::storage::record::resolve_target_project(
+                    db,
                     &target,
                     project_id.as_ref(),
                 )? {
                     Some(target_project) => {
                         if let (Some(current_project), Some(target_project)) =
                             (project_id.as_ref(), target_project.as_ref())
+                            && current_project.as_str() != target_project.as_str()
                         {
-                            if current_project.as_str() != target_project.as_str() {
-                                return Err(KnoxError::CrossProject(format!(
-                                    "relation target {target} belongs to another project"
-                                )));
-                            }
+                            return Err(KnoxError::CrossProject(format!(
+                                "relation target {target} belongs to another project"
+                            )));
                         }
                     }
                     None => {
@@ -640,7 +640,7 @@ pub fn prepare_record_entries(
             let target_type_opt: Option<String> = if is_local {
                 local_types.get(&target).cloned()
             } else {
-                crate::storage::record::get_action_type_conn(db.conn(), &target)?
+                crate::storage::record::get_action_type(db, &target)?
             };
 
             match relation_type {
@@ -677,23 +677,23 @@ pub fn prepare_record_entries(
                         }
                         return Err(KnoxError::InvalidRelation(reason));
                     }
-                    if let Some(ref target_type) = target_type_opt {
-                        if target_type != "doubt" {
-                            let reason = format!(
-                                "Invalid relation target for 'resolves': 'resolves' must target a doubt, but target '{target}' has kind '{target_type}'."
-                            );
-                            if let Err(e) = crate::storage::edges::record_edge_rejection(
-                                db,
-                                project_id.as_ref().map(|p| p.as_str()),
-                                Some(prepared_entry.action.id.as_str()),
-                                Some(target.as_str()),
-                                "resolves",
-                                &reason,
-                            ) {
-                                tracing::warn!(error = %e, "failed to record edge rejection telemetry");
-                            }
-                            return Err(KnoxError::InvalidRelation(reason));
+                    if let Some(ref target_type) = target_type_opt
+                        && target_type != "doubt"
+                    {
+                        let reason = format!(
+                            "Invalid relation target for 'resolves': 'resolves' must target a doubt, but target '{target}' has kind '{target_type}'."
+                        );
+                        if let Err(e) = crate::storage::edges::record_edge_rejection(
+                            db,
+                            project_id.as_ref().map(|p| p.as_str()),
+                            Some(prepared_entry.action.id.as_str()),
+                            Some(target.as_str()),
+                            "resolves",
+                            &reason,
+                        ) {
+                            tracing::warn!(error = %e, "failed to record edge rejection telemetry");
                         }
+                        return Err(KnoxError::InvalidRelation(reason));
                     }
                 }
                 RelationType::Verifies => {
@@ -745,7 +745,10 @@ pub fn commit_record_batch(
 ) -> KnoxResult<RecordResult> {
     let dry_run = batch.dry_run;
     let config = crate::core::config::KnoxConfig::from_env();
-    let project_id = batch.prepared.first().and_then(|e| e.action.project_id.as_ref().map(|p| p.as_str()));
+    let project_id = batch
+        .prepared
+        .first()
+        .and_then(|e| e.action.project_id.as_ref().map(|p| p.as_str()));
     let router = crate::models::router::ModelRouter::for_project(&config, Some(db), project_id);
 
     db.with_tx(|conn| {
@@ -786,19 +789,19 @@ pub fn commit_record_batch(
             if !dry_run {
                 crate::storage::nodes::insert_action_conn(conn, &action)?;
                 if router.is_enabled() {
-                    if let Ok(vec) = router.embed(&action.summary) {
-                        if let Err(e) = crate::storage::embeddings::insert_embedding_conn(
+                    if let Ok(vec) = router.embed(&action.summary)
+                        && let Err(e) = crate::storage::embeddings::insert_embedding_conn(
                             conn,
                             &action.id,
                             &vec,
                             &router.profile.embedding_model,
-                        ) {
-                            tracing::warn!(
-                                error = %e,
-                                action_id = %action.id,
-                                "failed to persist embedding for recorded action"
-                            );
-                        }
+                        )
+                    {
+                        tracing::warn!(
+                            error = %e,
+                            action_id = %action.id,
+                            "failed to persist embedding for recorded action"
+                        );
                     }
                     crate::storage::record::check_and_persist_contradictions_conn(
                         conn,
@@ -815,16 +818,22 @@ pub fn commit_record_batch(
             });
         }
 
-        let response = build_ack(&batch.session_id, &recorded, &warnings, dry_run, batch.is_implicit);
-        if let Some(key) = batch.idem.as_deref() {
-            if !dry_run {
-                crate::storage::record::store_idempotency_response_conn(
-                    conn,
-                    key,
-                    payload_hash,
-                    &serde_json::to_value(&response).map_err(KnoxError::Json)?,
-                )?;
-            }
+        let response = build_ack(
+            &batch.session_id,
+            &recorded,
+            &warnings,
+            dry_run,
+            batch.is_implicit,
+        );
+        if let Some(key) = batch.idem.as_deref()
+            && !dry_run
+        {
+            crate::storage::record::store_idempotency_response_conn(
+                conn,
+                key,
+                payload_hash,
+                &serde_json::to_value(&response).map_err(KnoxError::Json)?,
+            )?;
         }
         Ok(response)
     })
@@ -833,7 +842,11 @@ pub fn commit_record_batch(
 /// Records a batch of actions against an open or implicit session.
 /// Validates entries, resolves parent and supersedes references, dedupes against existing actions,
 /// inserts new actions, and builds the acknowledgment response.
-pub fn cmd_record(db: &KnoxDb, input: RecordParams, payload_hash: &str) -> KnoxResult<RecordResult> {
+pub fn cmd_record(
+    db: &KnoxDb,
+    input: RecordParams,
+    payload_hash: &str,
+) -> KnoxResult<RecordResult> {
     let prepared_batch = prepare_record_entries(db, &input)?;
     commit_record_batch(db, &prepared_batch, payload_hash)
 }
@@ -855,6 +868,11 @@ fn build_ack(
     session_implicit: bool,
 ) -> RecordResult {
     let ids: Vec<String> = recorded.iter().map(|r| r.id.to_string()).collect();
+    let committed_ids: Vec<String> = recorded
+        .iter()
+        .filter(|r| !r.deduped)
+        .map(|r| r.id.to_string())
+        .collect();
     let deduped: Vec<String> = recorded
         .iter()
         .filter(|r| r.deduped)
@@ -878,6 +896,8 @@ fn build_ack(
         count: recorded.len(),
         recorded_count: recorded.len() - deduped.len(),
         ids,
+        committed_ids,
+        skipped_noise: 0,
         refs,
         deduped,
         warnings: warnings.to_vec(),
@@ -894,7 +914,10 @@ mod tests {
     use serde_json::json;
 
     fn record(db: &KnoxDb, entries: Value) -> KnoxResult<RecordResult> {
-        cmd_record_from_value(db, json!({ "actor": "gemini", "project": "demo", "entries": entries }))
+        cmd_record_from_value(
+            db,
+            json!({ "actor": "gemini", "project": "demo", "entries": entries }),
+        )
     }
 
     #[test]
@@ -1229,7 +1252,11 @@ mod tests {
         let rejections = crate::storage::edges::get_edge_rejections(&db, 10).unwrap();
         assert_eq!(rejections.len(), 1);
         assert_eq!(rejections[0].attempted_type, "implements");
-        assert!(rejections[0].reason.contains("cannot implement another action"));
+        assert!(
+            rejections[0]
+                .reason
+                .contains("cannot implement another action")
+        );
     }
 
     #[test]
@@ -1299,7 +1326,9 @@ mod tests {
         .unwrap();
 
         let action_id = res.ids[0].as_str();
-        let ref_entry = crate::storage::edges::get_ref(&db, "file:src/db.rs").unwrap().unwrap();
+        let ref_entry = crate::storage::edges::get_ref(&db, "file:src/db.rs")
+            .unwrap()
+            .unwrap();
         assert_eq!(ref_entry.id, "file:src/db.rs");
         assert_eq!(ref_entry.kind, "file");
         assert_eq!(ref_entry.value, "src/db.rs");

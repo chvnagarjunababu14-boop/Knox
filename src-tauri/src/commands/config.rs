@@ -1,6 +1,6 @@
 //! IPC command handlers for Knox runtime configuration.
 
-use knox::commands::{apply_config_update, UpdateConfigParams};
+use knox::commands::{UpdateConfigParams, apply_config_update};
 use tauri::State;
 
 use crate::AppState;
@@ -36,6 +36,10 @@ pub async fn save_config(
     state: State<'_, AppState>,
     config: ConfigDto,
 ) -> Result<ConfigDto, String> {
+    let existing_key = {
+        let cfg = state.config.lock().await;
+        cfg.model_api_key.clone()
+    };
     update_config(
         state,
         UpdateConfigParams {
@@ -44,7 +48,7 @@ pub async fn save_config(
             kg_path: Some(config.kg_path),
             model_profile: Some(config.model_profile),
             model_endpoint: config.model_endpoint,
-            model_api_key: None,
+            model_api_key: existing_key,
             embedding_model: config.embedding_model,
             chat_model: config.chat_model,
             allow_cloud_egress: Some(config.allow_cloud_egress),
@@ -66,10 +70,7 @@ mod tests {
     async fn test_update_config_flow() {
         let config = KnoxConfig::default();
         let db = KnoxDb::open_memory().unwrap();
-        let state = AppState {
-            db: Arc::new(Mutex::new(db)),
-            config: Arc::new(Mutex::new(config)),
-        };
+        let state = AppState::from_memory(db, config);
 
         {
             let mut cfg = state.config.lock().await;
@@ -84,7 +85,10 @@ mod tests {
         assert_eq!(cfg.session_timeout.as_secs(), 3600);
         assert!(cfg.global_mode);
         assert_eq!(cfg.model_profile, "local");
-        assert_eq!(cfg.model_endpoint.as_deref(), Some("http://localhost:11434"));
+        assert_eq!(
+            cfg.model_endpoint.as_deref(),
+            Some("http://localhost:11434")
+        );
         assert!(cfg.stray_db_prompted);
     }
 }

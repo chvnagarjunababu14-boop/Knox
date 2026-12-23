@@ -4,6 +4,8 @@ pub mod db;
 pub mod doctor;
 pub mod edges;
 pub mod embeddings;
+pub mod fake_store;
+pub mod guards;
 pub mod handoff;
 pub mod hook;
 pub mod ingest;
@@ -13,20 +15,28 @@ pub mod nodes;
 pub mod queries;
 pub mod record;
 pub mod registry;
+pub mod relate_adapter;
+mod relate_adapter_trace;
+mod relate_cypher;
+pub mod runtime;
+pub mod schema_cypher;
 pub mod sessions;
+pub mod snapshot;
+pub mod sqlite_adapter;
+pub mod store;
 pub mod subgraph;
 pub mod telemetry;
 pub mod transfer;
 
 pub use db::KnoxDb;
-pub use embeddings::{
-    blob_to_vector, cosine_similarity, count_embeddings, find_similar_actions, get_embedding,
-    get_embeddings_batch, insert_embedding, insert_embedding_conn, vector_to_blob,
-};
 pub use edges::{
     ensure_ref, get_all_edges_for_actions, get_child_action_ids, get_edge_rejections,
     get_edges_for_action, get_parent_action_id, get_ref, insert_edge, insert_ref, link_follows,
     link_parent, prune_edge_rejections, record_edge_rejection,
+};
+pub use embeddings::{
+    blob_to_vector, cosine_similarity, count_embeddings, find_similar_actions, get_embedding,
+    get_embeddings_batch, insert_embedding, insert_embedding_conn, vector_to_blob,
 };
 pub use migrations::run_migrations;
 pub use nodes::{
@@ -44,6 +54,7 @@ pub use registry::{
     RegistryEntry, find_registered_project, list_registered_projects, register_project,
     registry_path,
 };
+pub use runtime::{is_legacy_sqlite_mode, open_default_store};
 pub use sessions::{
     end_session, find_open_session, get_session, is_project_egress_allowed, list_recent_sessions,
     prune_sessions, resolve_or_create_project_with_remote, resolve_project_identifier,

@@ -54,8 +54,16 @@ pub enum Commands {
     Check(CheckArgs),
     /// Trace causal ancestry or downstream impact for an action or file.
     Trace(TraceArgs),
+    /// Explain a node's metadata, degree, and typed connections with provenance.
+    Explain(ExplainArgs),
+    /// Find the shortest causal path between two actions.
+    Path(PathArgs),
     /// Ingest new lines from an agent conversation transcript into project memory.
     Update(UpdateArgs),
+    /// Manage the headless single-writer RelateDB broker daemon.
+    Broker(BrokerArgs),
+    /// Manage local author identities and active workspace profile in `~/.knox/people.json`.
+    People(PeopleArgs),
 }
 
 /// Arguments for `knox init`.
@@ -121,6 +129,10 @@ pub struct ScanArgs {
     /// Project workspace directory to scan (defaults to current directory).
     #[arg(default_value = ".")]
     pub project: PathBuf,
+    #[arg(long)]
+    pub code: bool,
+    #[arg(long)]
+    pub cluster: bool,
 }
 
 /// Action to perform for git hook management.
@@ -211,10 +223,16 @@ pub enum MigrationAction {
         /// Path to the source SQLite database to import.
         path: PathBuf,
     },
+    Relate {
+        #[arg(long, default_value = "default")]
+        profile: String,
+    },
 }
 
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 pub struct ExportArgs {
+    #[command(subcommand)]
+    pub action: Option<ExportSubcommand>,
     /// Project path, ID, or unique name (defaults to every project in the database).
     #[arg(long)]
     pub project: Option<String>,
@@ -223,10 +241,53 @@ pub struct ExportArgs {
     pub output: Option<PathBuf>,
 }
 
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
+pub enum ExportSubcommand {
+    Decisions {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        project: Option<String>,
+        /// Optional RelateDB profile ID to export from (defaults to SQLite when omitted).
+        #[arg(long)]
+        profile: Option<String>,
+    },
+}
+
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 pub struct ImportArgs {
+    #[command(subcommand)]
+    pub action: Option<ImportSubcommand>,
     /// JSONL file produced by `knox export`.
-    pub input: PathBuf,
+    pub input: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
+pub enum ImportSubcommand {
+    Graphify {
+        #[arg(default_value = "graphify-out/graph.json")]
+        path: PathBuf,
+        #[arg(long, default_value = "default")]
+        project: String,
+        #[arg(long, default_value = "default")]
+        profile: String,
+        #[arg(long)]
+        run: bool,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        no_cluster: bool,
+    },
+    Decisions {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "default")]
+        profile: String,
+        #[arg(long, default_value = "local")]
+        actor: String,
+    },
 }
 
 /// Arguments for `knox model`.
@@ -306,6 +367,10 @@ pub struct TraceArgs {
     #[arg(long)]
     pub from: Option<String>,
 
+    /// Optional destination action ID to compute the shortest causal path.
+    #[arg(long)]
+    pub to: Option<String>,
+
     /// Target file path to trace.
     #[arg(short, long)]
     pub file: Option<String>,
@@ -323,6 +388,47 @@ pub struct TraceArgs {
     pub direction: String,
 
     /// Token budget for trace output (default: 800).
+    #[arg(short, long, default_value = "800")]
+    pub budget: usize,
+
+    /// Format output as JSON instead of human-readable Markdown.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `knox explain`.
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+pub struct ExplainArgs {
+    /// Action ID or file path to explain.
+    pub target: String,
+
+    /// Maximum neighborhood nodes to explore.
+    #[arg(long, default_value = "200")]
+    pub max_nodes: usize,
+
+    /// Format output as JSON instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `knox path`.
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+pub struct PathArgs {
+    /// Source action ID.
+    pub from: String,
+
+    /// Target action ID.
+    pub to: String,
+
+    /// Traversal search depth limit.
+    #[arg(short, long, default_value = "10")]
+    pub depth: usize,
+
+    /// Maximum nodes to explore in the component.
+    #[arg(long, default_value = "200")]
+    pub max_nodes: usize,
+
+    /// Token budget for path output (default: 800).
     #[arg(short, long, default_value = "800")]
     pub budget: usize,
 
@@ -351,6 +457,93 @@ pub struct UpdateArgs {
     pub json: bool,
 }
 
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+pub struct BrokerArgs {
+    #[command(subcommand)]
+    pub action: BrokerSubcommand,
+}
+
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
+pub enum BrokerSubcommand {
+    Start {
+        #[arg(long, default_value = "default")]
+        profile: String,
+        #[arg(long)]
+        idle_timeout_secs: Option<u64>,
+    },
+    Status {
+        #[arg(long, default_value = "default")]
+        profile: String,
+    },
+    Stop {
+        #[arg(long, default_value = "default")]
+        profile: String,
+    },
+}
+
+/// Arguments for `knox people`.
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+pub struct PeopleArgs {
+    #[command(subcommand)]
+    pub action: PeopleSubcommand,
+}
+
+/// Subcommands for `knox people`.
+#[derive(Subcommand, Clone, Debug, PartialEq, Eq)]
+pub enum PeopleSubcommand {
+    /// List configured local people and highlight the active identity.
+    List {
+        /// Format output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add or update a local person entry.
+    Add {
+        /// Short handle (e.g. `alice`).
+        handle: String,
+        /// Display name (defaults to handle when omitted).
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional email address.
+        #[arg(long)]
+        email: Option<String>,
+        /// Role: viewer, member, or admin.
+        #[arg(long, default_value = "member")]
+        role: String,
+        /// Comma-separated team labels.
+        #[arg(long)]
+        teams: Option<String>,
+        /// Optional hex color badge.
+        #[arg(long)]
+        color: Option<String>,
+        /// Format output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set the active local identity by id (`local:<handle>`) or handle.
+    Use {
+        /// Person id (`local:<handle>`) or handle.
+        id: String,
+        /// Format output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a local person entry by id (`local:<handle>`) or handle.
+    Remove {
+        /// Person id (`local:<handle>`) or handle.
+        id: String,
+        /// Format output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import the current environment / git author identity into `~/.knox/people.json`.
+    ImportEnv {
+        /// Format output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,8 +561,88 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_people_subcommands() {
+        let list = KnoxCli::try_parse_from(["knox", "people", "list", "--json"]).unwrap();
+        assert!(matches!(
+            list.command,
+            Some(Commands::People(PeopleArgs {
+                action: PeopleSubcommand::List { json: true }
+            }))
+        ));
+
+        let add = KnoxCli::try_parse_from([
+            "knox",
+            "people",
+            "add",
+            "alice",
+            "--name",
+            "Alice Chen",
+            "--email",
+            "alice@acme.dev",
+            "--role",
+            "admin",
+            "--teams",
+            "platform,ui",
+        ])
+        .unwrap();
+        match add.command {
+            Some(Commands::People(PeopleArgs {
+                action:
+                    PeopleSubcommand::Add {
+                        handle,
+                        name,
+                        email,
+                        role,
+                        teams,
+                        ..
+                    },
+            })) => {
+                assert_eq!(handle, "alice");
+                assert_eq!(name.as_deref(), Some("Alice Chen"));
+                assert_eq!(email.as_deref(), Some("alice@acme.dev"));
+                assert_eq!(role, "admin");
+                assert_eq!(teams.as_deref(), Some("platform,ui"));
+            }
+            _ => panic!("Expected People Add command"),
+        }
+
+        let use_cmd = KnoxCli::try_parse_from(["knox", "people", "use", "alice"]).unwrap();
+        assert!(matches!(
+            use_cmd.command,
+            Some(Commands::People(PeopleArgs {
+                action: PeopleSubcommand::Use { id, json: false }
+            })) if id == "alice"
+        ));
+
+        let rm_cmd = KnoxCli::try_parse_from(["knox", "people", "remove", "local:alice"]).unwrap();
+        assert!(matches!(
+            rm_cmd.command,
+            Some(Commands::People(PeopleArgs {
+                action: PeopleSubcommand::Remove { id, json: false }
+            })) if id == "local:alice"
+        ));
+
+        let imp_cmd = KnoxCli::try_parse_from(["knox", "people", "import-env"]).unwrap();
+        assert!(matches!(
+            imp_cmd.command,
+            Some(Commands::People(PeopleArgs {
+                action: PeopleSubcommand::ImportEnv { json: false }
+            }))
+        ));
+    }
+
+    #[test]
     fn test_parse_update_subcommand() {
-        let cli = KnoxCli::try_parse_from(["knox", "update", "--path", "transcript.jsonl", "--project", "demo", "--json"]).unwrap();
+        let cli = KnoxCli::try_parse_from([
+            "knox",
+            "update",
+            "--path",
+            "transcript.jsonl",
+            "--project",
+            "demo",
+            "--json",
+        ])
+        .unwrap();
         match cli.command {
             Some(Commands::Update(args)) => {
                 assert_eq!(args.path, Some(PathBuf::from("transcript.jsonl")));
@@ -460,9 +733,122 @@ mod tests {
         let import = KnoxCli::try_parse_from(["knox", "import", "memory.jsonl"]).unwrap();
         match import.command {
             Some(Commands::Import(args)) => {
-                assert_eq!(args.input, PathBuf::from("memory.jsonl"));
+                assert_eq!(args.input, Some(PathBuf::from("memory.jsonl")));
+                assert!(args.action.is_none());
             }
             _ => panic!("Expected Import command"),
+        }
+    }
+
+    #[test]
+    fn test_parse_vnext_import_export_migrate() {
+        let g = KnoxCli::try_parse_from([
+            "knox",
+            "import",
+            "graphify",
+            "graph.json",
+            "--project",
+            "knox",
+            "--profile",
+            "prof1",
+        ])
+        .unwrap();
+        match g.command {
+            Some(Commands::Import(args)) => assert_eq!(
+                args.action,
+                Some(ImportSubcommand::Graphify {
+                    path: PathBuf::from("graph.json"),
+                    project: "knox".to_string(),
+                    profile: "prof1".to_string(),
+                    run: false,
+                    repo: PathBuf::from("."),
+                    force: false,
+                    no_cluster: false,
+                })
+            ),
+            _ => panic!("Expected Import Graphify command"),
+        }
+
+        let imp_dec = KnoxCli::try_parse_from([
+            "knox",
+            "import",
+            "decisions",
+            "--repo",
+            ".",
+            "--profile",
+            "prof1",
+            "--actor",
+            "alice",
+        ])
+        .unwrap();
+        match imp_dec.command {
+            Some(Commands::Import(args)) => assert_eq!(
+                args.action,
+                Some(ImportSubcommand::Decisions {
+                    repo: PathBuf::from("."),
+                    profile: "prof1".to_string(),
+                    actor: "alice".to_string(),
+                })
+            ),
+            _ => panic!("Expected Import Decisions command"),
+        }
+
+        let exp_dec = KnoxCli::try_parse_from([
+            "knox",
+            "export",
+            "decisions",
+            "--repo",
+            ".",
+            "--project",
+            "knox",
+        ])
+        .unwrap();
+        match exp_dec.command {
+            Some(Commands::Export(args)) => assert_eq!(
+                args.action,
+                Some(ExportSubcommand::Decisions {
+                    repo: PathBuf::from("."),
+                    project: Some("knox".to_string()),
+                    profile: None,
+                })
+            ),
+            _ => panic!("Expected Export Decisions command"),
+        }
+
+        let exp_dec_prof = KnoxCli::try_parse_from([
+            "knox",
+            "export",
+            "decisions",
+            "--repo",
+            ".",
+            "--project",
+            "knox",
+            "--profile",
+            "prof1",
+        ])
+        .unwrap();
+        match exp_dec_prof.command {
+            Some(Commands::Export(args)) => assert_eq!(
+                args.action,
+                Some(ExportSubcommand::Decisions {
+                    repo: PathBuf::from("."),
+                    project: Some("knox".to_string()),
+                    profile: Some("prof1".to_string()),
+                })
+            ),
+            _ => panic!("Expected Export Decisions --profile command"),
+        }
+
+        let mig =
+            KnoxCli::try_parse_from(["knox", "migrate", "relate", "--profile", "prof1"]).unwrap();
+        match mig.command {
+            Some(Commands::Migrate(args)) => assert_eq!(
+                args.action,
+                MigrationAction::Relate {
+                    profile: "prof1".to_string(),
+                }
+            ),
+            _ => panic!("Expected Migrate Relate command"),
         }
     }
 
@@ -590,6 +976,8 @@ mod tests {
             "trace",
             "--from",
             "act_123",
+            "--to",
+            "act_456",
             "--direction",
             "descendants",
             "--depth",
@@ -600,11 +988,43 @@ mod tests {
         match cli.command {
             Some(Commands::Trace(args)) => {
                 assert_eq!(args.from, Some("act_123".to_string()));
+                assert_eq!(args.to, Some("act_456".to_string()));
                 assert_eq!(args.direction, "descendants");
                 assert_eq!(args.depth, 5);
                 assert!(args.json);
             }
             _ => panic!("Expected Trace subcommand"),
+        }
+    }
+
+    #[test]
+    fn test_parse_explain_subcommand() {
+        let cli =
+            KnoxCli::try_parse_from(["knox", "explain", "act_123", "--max-nodes", "50", "--json"])
+                .unwrap();
+        match cli.command {
+            Some(Commands::Explain(args)) => {
+                assert_eq!(args.target, "act_123");
+                assert_eq!(args.max_nodes, 50);
+                assert!(args.json);
+            }
+            _ => panic!("Expected Explain subcommand"),
+        }
+    }
+
+    #[test]
+    fn test_parse_path_subcommand() {
+        let cli =
+            KnoxCli::try_parse_from(["knox", "path", "act_1", "act_2", "--depth", "6", "--json"])
+                .unwrap();
+        match cli.command {
+            Some(Commands::Path(args)) => {
+                assert_eq!(args.from, "act_1");
+                assert_eq!(args.to, "act_2");
+                assert_eq!(args.depth, 6);
+                assert!(args.json);
+            }
+            _ => panic!("Expected Path subcommand"),
         }
     }
 }

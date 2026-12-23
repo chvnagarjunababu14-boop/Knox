@@ -10,6 +10,7 @@ target/
 
 # Knox & Agent local state
 .knox/
+graphify-out/
 .agents/
 .vscode/
 .freebuff/
@@ -45,7 +46,8 @@ Thumbs.db
 *.tar.gz
 
 # Audits and reviews
-audits/
+audits/*
+!audits/token_benchmark_baseline.json
 reviews/
 audit/
 review/
@@ -53,6 +55,11 @@ review/
 # Documentation and design screenshots
 docs/*
 !docs/*.md
+!docs/demo-path.svg
+!docs/adr/
+!docs/adr/*.md
+!docs/rfcs/
+!docs/rfcs/*.md
 
 # Audit and UI/UX reports
 AUDIT.md

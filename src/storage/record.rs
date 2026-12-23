@@ -97,19 +97,27 @@ pub fn find_dedupe_candidate_conn(
             return Ok(Some(ActionId::from(id)));
         }
 
-        if let Some(ref cand_vec) = candidate_vec {
-            if let Some(blob) =
+        if let Some(ref cand_vec) = candidate_vec
+            && let Some(blob) =
                 super::embeddings::get_embedding_blob_conn(conn, &ActionId::from(id.clone()))?
-            {
-                let existing_vec = super::embeddings::blob_to_vector(&blob);
-                let sim = super::embeddings::cosine_similarity(cand_vec, &existing_vec);
-                if sim >= 0.88 {
-                    return Ok(Some(ActionId::from(id)));
-                }
+        {
+            let existing_vec = super::embeddings::blob_to_vector(&blob);
+            let sim = super::embeddings::cosine_similarity(cand_vec, &existing_vec);
+            if sim >= 0.88 {
+                return Ok(Some(ActionId::from(id)));
             }
         }
     }
     Ok(None)
+}
+
+/// Resolves which project a relation target belongs to, using the storage handle directly.
+pub fn resolve_target_project(
+    db: &KnoxDb,
+    target: &ActionId,
+    current_project: Option<&ProjectId>,
+) -> KnoxResult<Option<Option<String>>> {
+    resolve_target_project_conn(db.conn(), target, current_project)
 }
 
 /// Resolves which project a relation target belongs to, registering ref rows when needed.
@@ -141,38 +149,50 @@ pub fn resolve_target_project_conn(
     }
 
     let target_str = target.as_str();
-    if let Some((kind, val)) = target_str.split_once(':') {
-        if matches!(
+    if let Some((kind, val)) = target_str.split_once(':')
+        && matches!(
             kind,
-            "file" | "symbol" | "commit" | "doc" | "url" | "ref" | "requirement" | "defect" | "issue"
-        ) && !val.is_empty()
-        {
-            let now = Utc::now().to_rfc3339();
-            let proj_str = current_project.map(|p| p.as_str());
-            conn.execute(
-                "INSERT OR IGNORE INTO refs (id, kind, value, project_id, created_at)
+            "file"
+                | "symbol"
+                | "commit"
+                | "doc"
+                | "url"
+                | "ref"
+                | "requirement"
+                | "defect"
+                | "issue"
+        )
+        && !val.is_empty()
+    {
+        let now = Utc::now().to_rfc3339();
+        let proj_str = current_project.map(|p| p.as_str());
+        conn.execute(
+            "INSERT OR IGNORE INTO refs (id, kind, value, project_id, created_at)
                  VALUES (?1, ?2, ?3, (SELECT id FROM projects WHERE id = ?4), ?5)",
-                params![target_str, kind, val, proj_str, now],
-            )?;
-            return Ok(Some(proj_str.map(|s| s.to_string())));
-        }
+            params![target_str, kind, val, proj_str, now],
+        )?;
+        return Ok(Some(proj_str.map(|s| s.to_string())));
     }
 
     Ok(None)
+}
+
+/// Returns an action's `action_type` using the storage handle directly.
+pub fn get_action_type(db: &KnoxDb, target: &ActionId) -> KnoxResult<Option<String>> {
+    get_action_type_conn(db.conn(), target)
 }
 
 pub fn get_action_type_conn(
     conn: &rusqlite::Connection,
     target: &ActionId,
 ) -> KnoxResult<Option<String>> {
-    conn
-        .query_row(
-            "SELECT action_type FROM actions WHERE id = ?1",
-            params![target.as_str()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(Into::into)
+    conn.query_row(
+        "SELECT action_type FROM actions WHERE id = ?1",
+        params![target.as_str()],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 pub fn bump_dedupe_seen_conn(
@@ -209,10 +229,7 @@ pub fn store_idempotency_response_conn(
     Ok(())
 }
 
-pub fn load_idempotent_response(
-    db: &KnoxDb,
-    key: &str,
-) -> KnoxResult<Option<(String, Value)>> {
+pub fn load_idempotent_response(db: &KnoxDb, key: &str) -> KnoxResult<Option<(String, Value)>> {
     let row: Option<(String, String)> = db
         .conn()
         .query_row(
@@ -305,16 +322,16 @@ pub fn check_and_persist_contradictions_conn(
     };
 
     for est_act in decisions {
-        if let Ok(eval) = router.check_contradiction(&proposed_text, &est_act) {
-            if eval.contradicts {
-                insert_contradiction_edge_conn(conn, &action.id, &est_act.id, &eval.explanation)?;
-                warnings.push(serde_json::json!({
-                    "code": "contradiction_detected",
-                    "action_id": action.id.as_str(),
-                    "established_id": est_act.id.as_str(),
-                    "explanation": eval.explanation,
-                }));
-            }
+        if let Ok(eval) = router.check_contradiction(&proposed_text, &est_act)
+            && eval.contradicts
+        {
+            insert_contradiction_edge_conn(conn, &action.id, &est_act.id, &eval.explanation)?;
+            warnings.push(serde_json::json!({
+                "code": "contradiction_detected",
+                "action_id": action.id.as_str(),
+                "established_id": est_act.id.as_str(),
+                "explanation": eval.explanation,
+            }));
         }
     }
 

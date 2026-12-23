@@ -67,35 +67,48 @@ impl KnoxConfig {
             .map(expand_tilde)
             .unwrap_or_else(|_| default_config_file_path());
 
-        let mut config = Self::load_from_file(&config_path).unwrap_or_default();
+        let mut config = match Self::load_from_file(&config_path) {
+            Ok(c) => c,
+            Err(e) => {
+                if config_path.exists() {
+                    tracing::warn!(
+                        path = %config_path.display(),
+                        error = %e,
+                        "Failed to parse Knox config file; falling back to defaults"
+                    );
+                }
+                Self::default()
+            }
+        };
 
         if let Ok(path_str) = env::var("KNOX_PATH")
             .or_else(|_| env::var("KNOX_KG_PATH"))
             .or_else(|_| env::var("KNOX_DB_PATH"))
+            && !path_str.trim().is_empty()
         {
-            if !path_str.trim().is_empty() {
-                config.kg_path = expand_tilde(path_str.trim());
-            }
+            config.kg_path = expand_tilde(path_str.trim());
         }
 
-        if let Ok(timeout_str) = env::var("KNOX_SESSION_TIMEOUT") {
-            if let Ok(secs) = timeout_str.trim().parse::<u64>() {
-                config.session_timeout = Duration::from_secs(secs);
-            }
+        if let Ok(timeout_str) = env::var("KNOX_SESSION_TIMEOUT")
+            && let Ok(secs) = timeout_str.trim().parse::<u64>()
+        {
+            config.session_timeout = Duration::from_secs(secs);
         }
 
         if let Ok(global_str) = env::var("KNOX_GLOBAL_MODE") {
             let lower = global_str.trim().to_lowercase();
             config.global_mode = matches!(lower.as_str(), "1" | "true" | "yes");
             if !config.global_mode {
-                tracing::warn!("KNOX_GLOBAL_MODE is deprecated and will be removed in future releases. Forcing global mode.");
+                tracing::warn!(
+                    "KNOX_GLOBAL_MODE is deprecated and will be removed in future releases. Forcing global mode."
+                );
             }
         }
 
-        if let Ok(transcript_str) = env::var("KNOX_TRANSCRIPT_PATH") {
-            if !transcript_str.trim().is_empty() {
-                config.transcript_path = Some(expand_tilde(transcript_str.trim()));
-            }
+        if let Ok(transcript_str) = env::var("KNOX_TRANSCRIPT_PATH")
+            && !transcript_str.trim().is_empty()
+        {
+            config.transcript_path = Some(expand_tilde(transcript_str.trim()));
         }
 
         if let Ok(profile_str) = env::var("KNOX_MODEL_PROFILE") {
@@ -152,10 +165,10 @@ impl KnoxConfig {
     /// Saves current configuration to the specified JSON file path, creating directories as needed.
     pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> KnoxResult<()> {
         let p = path.as_ref();
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
         fs::write(p, json)?;
@@ -173,7 +186,9 @@ impl KnoxConfig {
     /// global database (`~/.knox/knox.db`), unless an explicit `kg_path` override was configured.
     pub fn resolve_db_path(&self) -> PathBuf {
         if !self.global_mode {
-            tracing::warn!("KNOX_GLOBAL_MODE is deprecated and will be removed in future releases. Forcing global mode.");
+            tracing::warn!(
+                "KNOX_GLOBAL_MODE is deprecated and will be removed in future releases. Forcing global mode."
+            );
         }
         self.kg_path.clone()
     }
@@ -206,7 +221,8 @@ pub fn detect_project_db(start: &Path) -> Option<PathBuf> {
 /// Walks up from `start` to find an existing project-local database, falling
 /// back to `<start>/.knox/knox.db`.
 pub fn find_project_db_path(start: &Path) -> PathBuf {
-    detect_project_db(start).unwrap_or_else(|| start.join(DEFAULT_KNOX_DIR).join(DEFAULT_DB_FILENAME))
+    detect_project_db(start)
+        .unwrap_or_else(|| start.join(DEFAULT_KNOX_DIR).join(DEFAULT_DB_FILENAME))
 }
 
 impl Default for KnoxConfig {
@@ -248,14 +264,14 @@ pub fn default_config_file_path() -> PathBuf {
 /// Expands a leading `~` or `~/` in a path string to the user's home directory.
 pub fn expand_tilde<P: AsRef<Path>>(path: P) -> PathBuf {
     let p = path.as_ref();
-    if let Ok(stripped) = p.strip_prefix("~") {
-        if let Some(home) = home_dir() {
-            let relative = stripped
-                .strip_prefix("/")
-                .or_else(|_| stripped.strip_prefix("\\"))
-                .unwrap_or(stripped);
-            return home.join(relative);
-        }
+    if let Ok(stripped) = p.strip_prefix("~")
+        && let Some(home) = home_dir()
+    {
+        let relative = stripped
+            .strip_prefix("/")
+            .or_else(|_| stripped.strip_prefix("\\"))
+            .unwrap_or(stripped);
+        return home.join(relative);
     }
     p.to_path_buf()
 }

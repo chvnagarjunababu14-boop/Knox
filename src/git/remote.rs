@@ -72,22 +72,22 @@ fn parse_remote_url_from_ini(content: &str) -> Option<String> {
         }
 
         if in_origin_remote {
-            if let Some((key, val)) = trimmed.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("url") {
-                    let v = val.trim();
-                    if !v.is_empty() {
-                        return Some(v.to_string());
-                    }
+            if let Some((key, val)) = trimmed.split_once('=')
+                && key.trim().eq_ignore_ascii_case("url")
+            {
+                let v = val.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
                 }
             }
-        } else if trimmed.to_ascii_lowercase().starts_with("url") && fallback_remote_url.is_none() {
-            if let Some((key, val)) = trimmed.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("url") {
-                    let v = val.trim();
-                    if !v.is_empty() {
-                        fallback_remote_url = Some(v.to_string());
-                    }
-                }
+        } else if trimmed.to_ascii_lowercase().starts_with("url")
+            && fallback_remote_url.is_none()
+            && let Some((key, val)) = trimmed.split_once('=')
+            && key.trim().eq_ignore_ascii_case("url")
+        {
+            let v = val.trim();
+            if !v.is_empty() {
+                fallback_remote_url = Some(v.to_string());
             }
         }
     }
@@ -99,10 +99,10 @@ fn parse_remote_url_from_ini(content: &str) -> Option<String> {
 ///
 /// First tries fast direct `.git/config` parsing; falls back to `git config --get remote.origin.url`.
 pub fn detect_remote(repo_path: &Path) -> Option<String> {
-    if let Some(raw) = read_git_remote_config(repo_path) {
-        if let Some(normalized) = normalize_remote_url(&raw) {
-            return Some(normalized);
-        }
+    if let Some(raw) = read_git_remote_config(repo_path)
+        && let Some(normalized) = normalize_remote_url(&raw)
+    {
+        return Some(normalized);
     }
 
     // Fallback to git CLI if available
@@ -132,27 +132,60 @@ mod tests {
         let expected = "github.com/owner/repo";
 
         // SSH SCP-like
-        assert_eq!(normalize_remote_url("git@github.com:owner/repo.git"), Some(expected.to_string()));
-        assert_eq!(normalize_remote_url("git@github.com:owner/repo"), Some(expected.to_string()));
+        assert_eq!(
+            normalize_remote_url("git@github.com:owner/repo.git"),
+            Some(expected.to_string())
+        );
+        assert_eq!(
+            normalize_remote_url("git@github.com:owner/repo"),
+            Some(expected.to_string())
+        );
 
         // HTTPS
-        assert_eq!(normalize_remote_url("https://github.com/owner/repo.git"), Some(expected.to_string()));
-        assert_eq!(normalize_remote_url("https://github.com/owner/repo/"), Some(expected.to_string()));
-        assert_eq!(normalize_remote_url("https://github.com/owner/repo"), Some(expected.to_string()));
+        assert_eq!(
+            normalize_remote_url("https://github.com/owner/repo.git"),
+            Some(expected.to_string())
+        );
+        assert_eq!(
+            normalize_remote_url("https://github.com/owner/repo/"),
+            Some(expected.to_string())
+        );
+        assert_eq!(
+            normalize_remote_url("https://github.com/owner/repo"),
+            Some(expected.to_string())
+        );
 
         // HTTP
-        assert_eq!(normalize_remote_url("http://github.com/owner/repo.git"), Some(expected.to_string()));
+        assert_eq!(
+            normalize_remote_url("http://github.com/owner/repo.git"),
+            Some(expected.to_string())
+        );
 
         // SSH with protocol and port
-        assert_eq!(normalize_remote_url("ssh://git@github.com/owner/repo.git"), Some(expected.to_string()));
-        assert_eq!(normalize_remote_url("ssh://git@github.com:22/owner/repo.git"), Some(expected.to_string()));
+        assert_eq!(
+            normalize_remote_url("ssh://git@github.com/owner/repo.git"),
+            Some(expected.to_string())
+        );
+        assert_eq!(
+            normalize_remote_url("ssh://git@github.com:22/owner/repo.git"),
+            Some(expected.to_string())
+        );
 
         // Git protocol
-        assert_eq!(normalize_remote_url("git://github.com/owner/repo.git"), Some(expected.to_string()));
+        assert_eq!(
+            normalize_remote_url("git://github.com/owner/repo.git"),
+            Some(expected.to_string())
+        );
 
         // Case insensitivity
-        assert_eq!(normalize_remote_url("HTTPS://GitHub.COM/Owner/Repo.git"), Some(expected.to_string()));
-        assert_eq!(normalize_remote_url("git@GITHUB.COM:Owner/Repo.git"), Some(expected.to_string()));
+        assert_eq!(
+            normalize_remote_url("HTTPS://GitHub.COM/Owner/Repo.git"),
+            Some(expected.to_string())
+        );
+        assert_eq!(
+            normalize_remote_url("git@GITHUB.COM:Owner/Repo.git"),
+            Some(expected.to_string())
+        );
 
         // Nested GitLab group
         assert_eq!(

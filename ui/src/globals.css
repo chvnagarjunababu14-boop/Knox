@@ -135,6 +135,10 @@
   --primary-hover: #3d78be;
   --primary-muted: rgba(74, 138, 214, 0.14);
   --focus-ring: rgba(74, 138, 214, 0.85);
+  --selection-bg: rgba(74, 138, 214, 0.34);
+  --selection-fg: #f4f4f5;
+  --graph-edge-live: #4a8ad6;
+  --graph-node-ring: rgba(74, 138, 214, 0.55);
 
   --success: #44a282;
   --warning: #d9a441;
@@ -178,6 +182,10 @@
   --primary-hover: #164da0;
   --primary-muted: rgba(29, 95, 191, 0.12);
   --focus-ring: rgba(29, 95, 191, 0.85);
+  --selection-bg: rgba(29, 95, 191, 0.24);
+  --selection-fg: #090a0b;
+  --graph-edge-live: #1d5fbf;
+  --graph-node-ring: rgba(29, 95, 191, 0.45);
 
   --success: #2e7d32;
   --warning: #b45309;
@@ -196,6 +204,20 @@
   --shadow-sm-token: 0 0 0 transparent;
   --shadow-md-token: 0 4px 16px rgba(0, 0, 0, 0.1);
   --close-fg-hover: #000000;
+}
+
+::selection {
+  background: var(--selection-bg);
+  color: var(--selection-fg);
+}
+
+.knox-reduced-motion *,
+.knox-reduced-motion *::before,
+.knox-reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 html,
@@ -514,4 +536,49 @@ select,
 .knox-fx .react-flow__node:has(.obsidian-orbit)::after {
   inset: -7px;
   border-radius: 9999px;
+}
+
+/* ── Live Trace & Path Replay animations ── */
+@keyframes knox-edge-flow {
+  to {
+    stroke-dashoffset: -26;
+  }
+}
+
+@keyframes knox-trace-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 75%, transparent),
+      0 0 18px color-mix(in srgb, var(--success) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--success) 40%, transparent),
+      0 0 28px color-mix(in srgb, var(--success) 65%, transparent);
+  }
+}
+
+.react-flow__node.knox-trace-active {
+  z-index: 40 !important;
+  opacity: 1 !important;
+  border-radius: var(--radius-card);
+  animation: knox-trace-pulse 1.5s ease-in-out infinite;
+  transition: opacity 220ms ease;
+}
+
+.react-flow__node.knox-trace-dim {
+  opacity: 0.22 !important;
+  transition: opacity 220ms ease;
+}
+
+.knox-edge-active {
+  animation: knox-edge-flow 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node.knox-trace-active {
+    animation: none;
+    box-shadow: 0 0 0 2px var(--success);
+  }
+  .knox-edge-active {
+    animation: none;
+  }
 }
